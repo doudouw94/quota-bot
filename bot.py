@@ -196,7 +196,8 @@ def set_type_for(key, a_cocher, a_decocher, by):
 
 
 async def log(text):
-    channel = bot.get_channel(LOG_CHANNEL_ID)
+    # Salon choisi avec !setlogs, sinon LOG_CHANNEL_ID
+    channel = bot.get_channel(int(get_config("log_channel") or LOG_CHANNEL_ID))
     if channel:
         try:
             await channel.send(text[:1990])
@@ -967,6 +968,15 @@ async def setvalidation(ctx):
     set_config("validation_channel", ctx.channel.id)
     await ctx.send("✅ Les déclarations des joueurs arriveront ici. "
                    "Pense à rendre ce salon visible **uniquement** par les gradés.")
+
+
+@bot.command()
+@commands.guild_only()
+@commands.has_permissions(administrator=True)
+async def setlogs(ctx):
+    """Ce salon devient le salon des logs (qui a déclaré / validé / coché quoi, récap de minuit)."""
+    set_config("log_channel", ctx.channel.id)
+    await ctx.send("✅ Les logs arriveront ici. Ne mets pas ce salon au même endroit que le tableau.")
 
 
 @bot.command()
