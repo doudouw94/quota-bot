@@ -32,6 +32,7 @@ class QuotaBot(commands.Bot):
     async def setup_hook(self):
         # Réenregistre les boutons permanents après un redémarrage (Railway)
         self.add_view(TableauView())
+        self.add_view(PanneauView())
         self.add_view(ValidationView())
 
 
@@ -883,7 +884,7 @@ class HistoriqueView(discord.ui.View):
 
 # ==================== VIEW DU TABLEAU ====================
 class TableauView(discord.ui.View):
-    """Ligne 1 : boutons des joueurs (J'ai remis ...). Ligne 2 : outils des gradés."""
+    """Tableau public : seulement les boutons des joueurs (J'ai remis ...)."""
 
     def __init__(self):
         super().__init__(timeout=None)
@@ -898,6 +899,13 @@ class TableauView(discord.ui.View):
         async def callback(interaction: discord.Interaction):
             await declarer_remise(interaction, key)
         return callback
+
+
+class PanneauView(discord.ui.View):
+    """Panneau des gradés, à poster dans un salon privé avec !setpanneau."""
+
+    def __init__(self):
+        super().__init__(timeout=None)
 
     @discord.ui.button(label="Cocher", emoji="⚡", style=discord.ButtonStyle.primary,
                        custom_id="tableau:type", row=1)
@@ -958,6 +966,20 @@ class TableauView(discord.ui.View):
 async def settableaux(ctx):
     """Poste le tableau dans ce salon (à faire une seule fois)."""
     await post_tableau(ctx.channel)
+
+
+@bot.command()
+@commands.guild_only()
+@commands.has_permissions(administrator=True)
+async def setpanneau(ctx):
+    """Poste ici le panneau des gradés (à faire dans un salon privé)."""
+    await ctx.send(embed=discord.Embed(
+        title="🛠️ Quotas - Panneau des gradés",
+        description=("⚡ **Cocher** : noter plusieurs joueurs pour un type\n"
+                     "👤 **Par membre** : corriger un joueur\n"
+                     "📅 **Historique** : voir les semaines\n"
+                     "📢 **Rappel** : message privé à ceux qui n'ont pas tout remis"),
+        color=discord.Color.dark_gold()), view=PanneauView())
 
 
 @bot.command()
@@ -1147,6 +1169,7 @@ async def on_ready():
         auto_sync.start()  # fait aussi une synchro immédiate au démarrage
     if not check_new_day.is_running():
         check_new_day.start()
+    await refresh_tableau()  # met les boutons du tableau à jour après un changement de code
 
 
 # ==================== DÉMARRAGE ====================
