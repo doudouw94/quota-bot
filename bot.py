@@ -608,8 +608,18 @@ def find_roles(guild):
     return [r for r in guild.roles if norm(ROLE_NAME) in norm(r.name)]
 
 
+def ids_config(key):
+    raw = get_config(key)
+    return {int(x) for x in raw.split(",") if x.strip()} if raw else set()
+
+
+def est_exclu(member, role_ids, user_ids):
+    """Sans quota : personne ou rôle choisi avec !setexclus."""
+    return member.id in user_ids or any(r.id in role_ids for r in member.roles)
+
+
 async def sync_members():
-    """Les membres suivis = tous ceux qui ont un des rôles suivis."""
+    """Les membres suivis = tous ceux qui ont un des rôles suivis, sauf les exclus (!setexclus)."""
     changed = False
     gid = get_config("guild_id")
     for guild in bot.guilds:
@@ -622,7 +632,9 @@ async def sync_members():
         if not guild.chunked:
             await guild.chunk()
 
-        members = {m.id: m.display_name for role in roles for m in role.members if not m.bot}
+        exclus = ids_config("exclus_role_ids"), ids_config("exclus_user_ids")
+        members = {m.id: m.display_name for role in roles for m in role.members
+                   if not m.bot and not est_exclu(m, *exclus)}
         with db() as c:
             c.execute("SELECT user_id, username FROM authorized_users")
             existing = dict(c.fetchall())
@@ -650,8 +662,9 @@ async def on_member_update(before: discord.Member, after: discord.Member):
     if before.roles == after.roles and before.display_name == after.display_name:
         return
     suivis = {r.id for r in find_roles(after.guild)}
-    avant = any(r.id in suivis for r in before.roles)
-    apres = any(r.id in suivis for r in after.roles)
+    exclus = ids_config("exclus_role_ids"), ids_config("exclus_user_ids")
+    avant = any(r.id in suivis for r in before.roles) and not est_exclu(before, *exclus)
+    apres = any(r.id in suivis for r in after.roles) and not est_exclu(after, *exclus)
     if avant != apres or (apres and before.display_name != after.display_name):
         await sync_members()
 
@@ -863,6 +876,43 @@ class RoleChoisir(discord.ui.View):
             self.add_item(RoleMenu(chunk, len(chunks), i, mode))
 
 
+# ==================== VIEW : PERSONNES SANS QUOTA ====================
+class ExclusSelect(discord.ui.MentionableSelect):
+    """Rôles et/ou personnes qui n'ont pas de quota à faire."""
+
+    def __init__(self, guild):
+        genre = discord.SelectDefaultValueType
+        actuels = ([discord.SelectDefaultValue(id=i, type=genre.role)
+                    for i in ids_config("exclus_role_ids") if guild.get_role(i)]
+                   + [discord.SelectDefaultValue(id=i, type=genre.user)
+                      for i in ids_config("exclus_user_ids") if guild.get_member(i)])
+        super().__init__(placeholder="Choisis des rôles et/ou des personnes...", min_values=0, max_values=25,
+                         default_values=actuels[:25])
+
+    async def callback(self, interaction: discord.Interaction):
+        if not interaction.user.guild_permissions.administrator:
+            return await interaction.response.send_message("❌ Admin seulement.", ephemeral=True)
+        roles = [v for v in self.values if isinstance(v, discord.Role)]
+        personnes = [v for v in self.values if not isinstance(v, discord.Role)]
+        if any(r.is_default() for r in roles):
+            return await interaction.response.send_message(
+                "❌ Pas @everyone : plus personne n'aurait de quota. Rien n'a été changé.", ephemeral=True)
+        suivis = {r.id for r in find_roles(interaction.guild)}
+        if any(r.id in suivis for r in roles):
+            return await interaction.response.send_message(
+                "❌ C'est le rôle de tous les joueurs suivis : le tableau serait vide. Rien n'a été changé.",
+                ephemeral=True)
+        await interaction.response.edit_message(content="⏳ Mise à jour...", view=None)
+        set_config("exclus_role_ids", ",".join(str(r.id) for r in roles))
+        set_config("exclus_user_ids", ",".join(str(p.id) for p in personnes))
+        await sync_members()
+        await refresh_tableau()
+        liste = ", ".join(v.mention for v in roles + personnes) or "personne"
+        await interaction.edit_original_response(
+            content=f"✅ Sans quota : {liste}\n**{len(get_members())}** membre(s) dans le tableau.",
+            allowed_mentions=discord.AllowedMentions.none())
+
+
 # ==================== VIEW : HISTORIQUE ====================
 class HistoriqueView(discord.ui.View):
     def __init__(self, offset=0):
@@ -1003,6 +1053,17 @@ async def setgrade(ctx):
         return await ctx.send("❌ Je ne vois aucun rôle sur ce serveur.")
     await ctx.send("Choisis le ou les rôles des **gradés** (ceux qui récupèrent les quotas et valident) :",
                    view=view)
+
+
+@bot.command()
+@commands.guild_only()
+@commands.has_permissions(administrator=True)
+async def setexclus(ctx):
+    """Choisis les rôles et/ou les personnes qui n'ont pas de quota (ex : haut gradés)."""
+    view = discord.ui.View(timeout=180)
+    view.add_item(ExclusSelect(ctx.guild))
+    await ctx.send("Qui n'a **pas de quota** à faire ? (rôles et/ou personnes)\n"
+                   "La liste choisie remplace l'ancienne.", view=view)
 
 
 @bot.command(name="resetquotas", aliases=["reset", "resetquota"])
